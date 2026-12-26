@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>EchoMark sound demo</title>
+<meta name="claude:search" content="A two-phone demo of attendance by sound. One phone starts as teacher, another joins as student, and they exchange short messages using tones through speaker and microphone.">
+<style>
+:root{--bg:#eef4f3;--fg:#10262b;--card:#fff;--ac:#00736b;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0c1c20;--fg:#e4f2ef;--card:#152b30;--ac:#3fd0c0;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0c1c20;--fg:#e4f2ef;--card:#152b30;--ac:#3fd0c0;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}
+main{max-width:420px;margin:auto;padding:20px}
+input,select,button{font:inherit;width:100%;box-sizing:border-box;padding:12px;margin:5px 0;border-radius:10px;border:1px solid var(--ac);background:var(--card);color:var(--fg)}
+button{background:var(--ac);color:var(--bg);font-weight:600}
+#ring{width:70px;height:70px;margin:14px auto;border-radius:50%;border:3px solid var(--ac);transition:.2s}
+#ring.on{box-shadow:0 0 0 16px color-mix(in srgb,var(--ac) 30%,transparent)}
+li{margin:4px 0}[hidden]{display:none}
+</style></head><body><main>
+<h1>EchoMark</h1>
+<div id="setup">
+<select id="mode"><option value="2000">Audible tones (test first)</option><option value="17000">Near-ultrasonic, 17–18.7 kHz</option></select>
+<input id="name" maxlength="8" placeholder="Student name">
+<button id="t">Start as teacher</button><button id="s">Join as student</button>
+</div>
+<div id="live" hidden><div id="ring"></div>
+<div id="tb" hidden><input id="msg" maxlength="10" placeholder="Message to students"><button id="send">Send by sound</button></div>
+<ul id="list"></ul></div>
+<p id="st">Use the same tone type on both phones. Turn media volume up.</p>
+</main>
+<script>
+const $=i=>document.getElementById(i),D=.12,START=16,REP=17;
+let ac,an,base,role,me=1+Math.random()*254|0,busy=0,buf=null,cand=-1,n=0,last=-1,heard=0,joined=false,q=Promise.resolve();
+const people={},say=t=>$('st').textContent=t,wait=ms=>new Promise(r=>setTimeout(r,ms));
+const log=t=>{const l=document.createElement('li');l.textContent=t;$('list').prepend(l);return l};
+function send(type,id,text=''){return q=q.then(async()=>{
+ const v=[type,id>>4,id&15,text.length];
+ for(const c of text){const k=c.charCodeAt(0)&127;v.push(k>>4,k&15)}
+ const sum=v.reduce((a,b)=>a+b,0)&255;v.push(sum>>4,sum&15);
+ const sy=[START];for(const x of v)sy.push(x===sy[sy.length-1]?REP:x);
+ const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime+.05,end=t+D*(sy.length+1);
+ o.frequency.setValueAtTime(base+START*100,t);
+ sy.forEach((s,i)=>o.frequency.setValueAtTime(base+s*100,t+(i?D*(i+1):0)));
+ g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.8,t+.02);
+ g.gain.setValueAtTime(.8,end-.02);g.gain.linearRampToValueAtTime(0,end);
+ o.connect(g).connect(ac.destination);o.start(t);o.stop(end);
+ busy=1;$('ring').className='on';await wait((end-t)*1000+400);busy=0;$('ring').className='';
+})}
+function listen(){
+ if(busy)return;
+ const f=new Float32Array(an.frequencyBinCount);an.getFloatFrequencyData(f);
+ const hz=ac.sampleRate/an.fftSize,band=f.slice(base/hz|0,(base+1800)/hz|0).sort();
+ let best=-1,p=-999;
+ for(let s=0;s<18;s++){const b=Math.round((base+s*100)/hz),x=Math.max(f[b-1],f[b],f[b+1]);if(x>p){p=x;best=s}}
+ if(p<-85||p<band[band.length>>1]+18){if(Date.now()-heard>500)last=-1;return}
+ heard=Date.now();
+ if(best!==cand){cand=best;n=1;return}
+ if(++n<3||best===last)return;
+ last=best;
+ if(best===START){buf=[];return}
+ if(!buf)return;
+ buf.push(best===REP?buf[buf.length-1]:best);
+ const len=buf[3];
+ if(buf.length<4||buf.length<6+2*len)return;
+ const v=buf;buf=null;
+ if((v.slice(0,-2).reduce((a,b)=>a+b,0)&255)!==v[v.length-2]*16+v[v.length-1])return say('Heard a damaged message. Move closer and retry.');
+ let text='';for(let i=0;i<len;i++)text+=String.fromCharCode(v[4+2*i]*16+v[5+2*i]);
+ got(v[0],v[1]*16+v[2],text);
+}
+async function got(type,id,text){
+ if(role==='t'&&type===1){
+  if(!people[id]){people[id]=text;log('✅ '+text+' joined at '+new Date().toLocaleTimeString())}
+  await wait(500);send(2,id);
+ }
+ if(role==='t'&&type===4&&people[id])log('📨 '+people[id]+' received your message');
+ if(role==='s'&&type===2&&id===me){joined=true;say('Joined. Waiting for the teacher.')}
+ if(role==='s'&&type===3){log('📩 Teacher: '+text);await wait(300+Math.random()*1500);send(4,me)}
+}
+async function begin(r){
+ try{
+  ac=ac||new AudioContext();ac.resume();
+  const m=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  an=ac.createAnalyser();an.fftSize=2048;an.smoothingTimeConstant=0;ac.createMediaStreamSource(m).connect(an);
+ }catch(e){return say('Microphone not available. Open this page in Chrome (not inside an app), allow the mic, then tap again.')}
+ role=r;base=+$('mode').value;$('setup').hidden=true;$('live').hidden=false;$('tb').hidden=r!=='t';
+ setInterval(listen,20);
+ if(r==='t')return say('Listening for students. Join one at a time.');
+ const name=($('name').value.replace(/[^ -~]/g,'')||'Student').slice(0,8);
+ for(let i=1;i<=3&&!joined;i++){say('Sending join request, try '+i);await send(1,me,name);await wait(3000)}
+ if(!joined)say('No reply from teacher. Check volume and tone type, then reload.');
+}
+$('t').onclick=()=>begin('t');$('s').onclick=()=>begin('s');
+$('send').onclick=()=>{const m=$('msg').value.replace(/[^ -~]/g,'');if(m){log('📤 Sent: '+m);send(3,0,m)}};
+</script></body></html>
